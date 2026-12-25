@@ -1,0 +1,9 @@
+syntax = "proto3";
+package yingzhao;
+
+import "google/protobuf/wrappers.proto";
+
+// Each StringValue carries one JSON object. See README.md for message fields.
+service Extension {
+  rpc Connect(stream google.protobuf.StringValue) returns (stream google.protobuf.StringValue);
+}

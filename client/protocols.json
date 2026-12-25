@@ -1,0 +1,103 @@
+[
+  {
+    "protocolId":"http", "name":"HTTP",
+    "openParams":{"type":"object","properties":{"baseUrl":{"type":"string","pattern":"^https?://.+"}},"required":["baseUrl"],"additionalProperties":false},
+    "input":[],
+    "operations":[{
+      "operation":"request",
+      "paramsSchema":{
+        "type":"object",
+        "properties":{
+          "method":{"type":"string","minLength":1},
+          "path":{"type":"string","pattern":"^/"},
+          "headers":{"type":"object","additionalProperties":{"type":"string"}},
+          "body":{"type":"string","description":"UTF-8 text"}
+        },
+        "required":["method","path"],"additionalProperties":false
+      },
+      "resultSchema":{
+        "type":"object",
+        "properties":{
+          "status":{"type":"integer"},
+          "headers":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},
+          "body":{"type":"string"},
+          "base64":{"type":"boolean","description":"Whether body is Base64 encoded"}
+        },
+        "required":["status","headers","body","base64"]
+      }
+    }]
+  },
+  {
+    "protocolId":"mcp", "name":"MCP",
+    "openParams":{"type":"object","properties":{"url":{"type":"string","pattern":"^https?://.+"}},"required":["url"],"additionalProperties":false},
+    "input":[],
+    "operations":[
+      {
+        "operation":"listTools",
+        "paramsSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "resultSchema":{"type":"object","properties":{"tools":{"type":"array"}},"required":["tools"]}
+      },
+      {
+        "operation":"callTool",
+        "paramsSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}},"required":["name"],"additionalProperties":false},
+        "resultSchema":{"type":"object","properties":{"content":{"type":"array"},"isError":{"type":"boolean"}}}
+      }
+    ]
+  },
+  {
+    "protocolId":"tcp", "name":"TCP",
+    "openParams":{
+      "type":"object",
+      "properties":{"host":{"type":"string","minLength":1},"port":{"type":"integer","minimum":1,"maximum":65535}},
+      "required":["host","port"],"additionalProperties":false
+    },
+    "input":[{
+      "operation":"receive",
+      "paramsSchema":{"type":"object","properties":{"timeoutMs":{"type":"integer","minimum":0,"maximum":2147483647}},"additionalProperties":false},
+      "messageSchema":{"type":"object","properties":{"data":{"type":"string","contentEncoding":"base64"}},"required":["data"]}
+    }],
+    "operations":[{
+      "operation":"send",
+      "paramsSchema":{"type":"object","properties":{"data":{"type":"string","contentEncoding":"base64"}},"required":["data"],"additionalProperties":false}
+    }]
+  },
+  {
+    "protocolId":"cli", "name":"CLI",
+    "openParams":{"type":"object","properties":{"program":{"type":"string","minLength":1}},"required":["program"],"additionalProperties":false},
+    "input":[{
+      "operation":"read",
+      "paramsSchema":{"type":"object","properties":{"timeoutMs":{"type":"integer","minimum":0,"maximum":2147483647}},"additionalProperties":false},
+      "messageSchema":{"type":"object","properties":{"stream":{"enum":["stdout","stderr"]},"text":{"type":"string"}},"required":["stream","text"],"additionalProperties":false}
+    }],
+    "operations":[{
+      "operation":"write",
+      "paramsSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
+    }]
+  },
+  {
+    "protocolId":"port-forward", "name":"TCP 端口转发",
+    "openParams":{
+      "type":"object",
+      "properties":{
+        "host":{"type":"string","minLength":1},
+        "port":{"type":"integer","minimum":1,"maximum":65535},
+        "listenIp":{"type":"string","anyOf":[{"format":"ipv4"},{"format":"ipv6"}],"default":"127.0.0.1"}
+      },
+      "required":["host","port"],"additionalProperties":false
+    },
+    "input":[{
+      "operation":"address",
+      "paramsSchema":{"type":"object","properties":{},"additionalProperties":false},
+      "messageSchema":{
+        "type":"object",
+        "properties":{
+          "type":{"const":"endpoint"},
+          "ip":{"type":"string","anyOf":[{"format":"ipv4"},{"format":"ipv6"}]},
+          "port":{"type":"integer","minimum":1,"maximum":65535}
+        },
+        "required":["type","ip","port"],"additionalProperties":false
+      }
+    }],
+    "operations":[]
+  }
+]
