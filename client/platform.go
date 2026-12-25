@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -48,73 +49,135 @@ func (c *client) startReporting() func() {
 	return func() { cancel(); <-done }
 }
 
-type acknowledgement struct {
-	Status string `json:"status"`
-	Code   string `json:"code"`
+type platformMessage struct {
+	Type          string
+	Status        string
+	Code          string
+	ClientID      string
+	FormatVersion string
+	Revision      int64
+	Resources     json.RawMessage
+}
+
+func (c *client) apply(msg platformMessage) object {
+	ack := object{"type": "resourceAck", "clientId": c.id, "revision": msg.Revision, "status": "applied"}
+	var list []resource
+	var code string
+	switch {
+	case msg.ClientID != c.id:
+		code = "CLIENT_ID_MISMATCH"
+	case msg.FormatVersion != "1.0":
+		code = "UNSUPPORTED_VERSION"
+	case json.Unmarshal(msg.Resources, &list) != nil:
+		code = "INVALID_RESOURCE_LIST"
+	default:
+		if err := c.replaceResources(list); err != nil {
+			code = err.Error()
+		}
+	}
+	if code != "" {
+		c.replaceResources([]resource{})
+		ack["status"] = "rejected"
+		ack["code"] = code
+		ack["message"] = map[string]string{"CLIENT_ID_MISMATCH": "设备标识不匹配", "UNSUPPORTED_VERSION": "版本不兼容", "INVALID_RESOURCE_LIST": "资源定义无效", "RESOURCE_UNAVAILABLE": "设备缺少所需协议或操作"}[code]
+	}
+	return ack
 }
 
 func (c *client) publish(ctx context.Context, conn *websocket.Conn) {
-	// Keep reading even when the catalog is idle so WebSocket Ping is answered.
-	replies := make(chan acknowledgement)
+	defer c.replaceResources([]resource{})
+	messages := make(chan platformMessage)
 	done := make(chan struct{})
 	defer close(done)
+	ping := conn.PingHandler()
+	conn.SetReadDeadline(time.Now().Add(time.Minute))
+	conn.SetPingHandler(func(data string) error {
+		conn.SetReadDeadline(time.Now().Add(time.Minute))
+		return ping(data)
+	})
 	go func() {
-		defer close(replies)
+		defer close(messages)
 		for {
-			var reply acknowledgement
-			if conn.ReadJSON(&reply) != nil {
+			var msg platformMessage
+			kind, data, err := conn.ReadMessage()
+			if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &msg) != nil {
 				return
 			}
 			select {
-			case replies <- reply:
+			case messages <- msg:
 			case <-done:
 				return
 			}
 		}
 	}()
+	write := func(v any) error {
+		conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		return conn.WriteJSON(v)
+	}
+	// Only this loop writes frames. Resource messages never consume a report acknowledgement.
+	var revision int64
+	var lastAck object
+	var timeout, retry <-chan time.Time
+	var changes <-chan struct{}
+	send := true
 	for {
-		select {
-		case <-c.changed:
-		default:
-		}
-		deadline := time.Now().Add(15 * time.Second)
-		conn.SetWriteDeadline(deadline)
-		if conn.WriteJSON(c.snapshot()) != nil {
-			return
+		if send {
+			select {
+			case <-c.changed:
+			default:
+			}
+			if write(c.snapshot()) != nil {
+				return
+			}
+			send = false
+			timeout = time.After(15 * time.Second)
+			changes = nil
+			retry = nil
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Until(deadline)):
+		case <-timeout:
 			return
-		case reply, ok := <-replies:
+		case <-retry:
+			send = true
+		case <-changes:
+			send = true
+		case msg, ok := <-messages:
 			if !ok {
 				return
 			}
-			switch reply.Status {
+			if msg.Type == "resourceList" {
+				if msg.Revision <= 0 || msg.ClientID == "" {
+					return
+				}
+				if msg.Revision < revision {
+					continue
+				}
+				if msg.Revision > revision {
+					lastAck = c.apply(msg)
+					revision = msg.Revision
+				}
+				if write(lastAck) != nil {
+					return
+				}
+				continue
+			}
+			if msg.Type != "" || timeout == nil {
+				return
+			}
+			timeout = nil
+			changes = c.changed
+			switch msg.Status {
 			case "accepted":
 			case "rejected":
-				fmt.Fprintln(os.Stderr, "Platform rejected snapshot:", reply.Code)
-				if reply.Code == "SAVE_FAILED" {
-					select {
-					case <-ctx.Done():
-						return
-					case <-replies:
-						return
-					case <-time.After(5 * time.Second):
-						continue
-					}
+				fmt.Fprintln(os.Stderr, "Platform rejected snapshot:", msg.Code)
+				if msg.Code == "SAVE_FAILED" {
+					retry = time.After(5 * time.Second)
 				}
 			default:
 				return
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-replies:
-			return
-		case <-c.changed:
 		}
 	}
 }

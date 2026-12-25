@@ -38,4 +38,5 @@ build/
 ### Mac OS ###
 .DS_Store
 
+/deploy/postgres-data/
 /config/application.yml

@@ -1,5 +1,6 @@
 package cc.guyimaple.yingzhao;
 
+import cc.guyimaple.yingzhao.resource.domain.OpenResults;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaLocation;
 import com.networknt.schema.SchemaRegistry;
@@ -9,6 +10,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.HashSet;
 import java.util.List;
 
+/** 校验设备身份和快照中所有操作及结果的结构。 */
 final class Reports {
     private static final Schema META = SchemaRegistry.withDialect(Dialects.getDraft202012())
             .getSchema(SchemaLocation.of("https://json-schema.org/draft/2020-12/schema"));
@@ -24,11 +26,18 @@ final class Reports {
             if (!text(cap, "protocolId") || !ids.add(cap.get("protocolId").asString())
                     || !text(cap, "name") || !params(cap.path("open")) || !params(cap.path("close"))
                     || !operations(cap.path("input"), true) || !operations(cap.path("output"), false)
-                    || (cap.get("input").isEmpty() && cap.get("output").isEmpty())) {
+                    || !validOpenResult(cap)) {
                 return "INVALID_SNAPSHOT";
             }
         }
         return null;
+    }
+
+    private static boolean validOpenResult(JsonNode cap) {
+        var result = cap.get("open").get("resultSchema");
+        // 保留旧设备的能力展示，绑定时单独检查其是否支持直接返回。
+        if (result == null) return !cap.get("input").isEmpty() || !cap.get("output").isEmpty();
+        return schema(result) && OpenResults.supports(cap);
     }
 
     private static boolean operations(JsonNode list, boolean input) {

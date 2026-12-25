@@ -3,12 +3,11 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,26 +15,19 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type httpChannel struct {
-	base   string
-	client http.Client
-}
-
-func openHTTP(_ context.Context, _ string, p object) (channel, error) {
-	base := p["baseUrl"].(string)
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("invalid baseUrl")
-	}
-	return &httpChannel{strings.TrimSuffix(base, "/"), http.Client{
+func directHTTPClient() *http.Client {
+	return &http.Client{
 		Transport:     http.DefaultTransport.(*http.Transport).Clone(),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}
 }
 
-func (h *httpChannel) invoke(ctx context.Context, _, _ string, p object) (any, error) {
+func runHTTP(ctx context.Context, p object) (any, error) {
+	client := directHTTPClient()
+	defer client.CloseIdleConnections()
+	base := strings.TrimSuffix(p["baseUrl"].(string), "/")
 	body, _ := p["body"].(string)
-	req, err := http.NewRequestWithContext(ctx, p["method"].(string), h.base+p["path"].(string), strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, p["method"].(string), base+p["path"].(string), strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +35,7 @@ func (h *httpChannel) invoke(ctx context.Context, _, _ string, p object) (any, e
 	for key, value := range headers {
 		req.Header.Set(key, value.(string))
 	}
-	resp, err := h.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +56,6 @@ func (h *httpChannel) invoke(ctx context.Context, _, _ string, p object) (any, e
 	}
 	return object{"status": resp.StatusCode, "headers": resp.Header, "body": body, "base64": binary}, nil
 }
-func (h *httpChannel) close() error { h.client.CloseIdleConnections(); return nil }
 
 type tcpChannel struct {
 	net.Conn
@@ -106,27 +97,35 @@ func (t *tcpChannel) invoke(ctx context.Context, _, op string, p object) (any, e
 }
 func (t *tcpChannel) close() error { return t.Close() }
 
-type mcpChannel struct{ *mcp.ClientSession }
+var identity = mcp.Implementation{Name: "yingzhao", Version: "1.0"}
 
-func openMCP(ctx context.Context, _ string, p object) (channel, error) {
+func runMCP(ctx context.Context, p object) (any, error) {
+	client := directHTTPClient()
+	defer client.CloseIdleConnections()
 	cl := mcp.NewClient(&identity, nil)
-	session, err := cl.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: p["url"].(string), DisableStandaloneSSE: true}, nil)
+	session, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: p["url"].(string), HTTPClient: client, DisableStandaloneSSE: true,
+	}, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &mcpChannel{session}, nil
-}
-func (m *mcpChannel) invoke(ctx context.Context, _, op string, p object) (any, error) {
-	if op == "listTools" {
+	defer session.Close()
+	if p["operation"] == "listTools" {
+		visible := p["toolNames"].([]any)
 		tools := []*mcp.Tool{}
-		for tool, err := range m.Tools(ctx, nil) {
+		for tool, err := range session.Tools(ctx, nil) {
 			if err != nil {
 				return nil, err
 			}
-			tools = append(tools, tool)
+			if slices.Contains(visible, any(tool.Name)) {
+				tools = append(tools, tool)
+			}
 		}
 		return object{"tools": tools}, nil
 	}
-	return m.CallTool(ctx, &mcp.CallToolParams{Name: p["name"].(string), Arguments: p["arguments"]})
+	args, _ := p["arguments"].(object)
+	if args == nil {
+		args = object{}
+	}
+	return session.CallTool(ctx, &mcp.CallToolParams{Name: p["name"].(string), Arguments: args})
 }
-func (m *mcpChannel) close() error { return m.Close() }

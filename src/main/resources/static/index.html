@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>在线设备 · Yingzhao</title>
+  <title>设备与资源 · Yingzhao</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/devices.js"></script>
+  <script defer src="/resources.js"></script>
 </head>
 <body>
 <header>
@@ -42,6 +43,23 @@
       <p>设备连接后会自动显示在这里</p>
     </div>
   </div>
+  <section id="management">
+    <div class="heading">
+      <h1>资源管理</h1><button class="primary" id="addResource">＋ 新建资源</button>
+    </div>
+    <div class="panel" id="resourceList"></div>
+  </section>
+  <dialog id="editor" aria-labelledby="dialogTitle">
+    <form id="resourceForm">
+      <h2 id="dialogTitle"></h2>
+      <div id="fields"></div>
+      <p id="formError" role="alert"></p>
+      <footer>
+        <button type="button" id="cancel">取消</button>
+        <button class="primary" id="submitResource">保存</button>
+      </footer>
+    </form>
+  </dialog>
 </main>
 </body>
 </html>

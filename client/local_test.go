@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,60 +16,65 @@ func TestCLIHelper(t *testing.T) {
 	if os.Getenv("YZ_TEST_CHILD") != "1" {
 		return
 	}
-	fmt.Fprintln(os.Stderr, "ready")
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		fmt.Println(scanner.Text())
-		if scanner.Text() == "end" {
-			os.Exit(0)
+	if marker := os.Getenv("YZ_MARKER"); marker != "" {
+		if os.WriteFile(marker, []byte("started"), 0600) != nil {
+			os.Exit(1)
 		}
+		time.Sleep(time.Minute)
 	}
-	os.Exit(0)
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil || len(data) != 0 || os.Getenv("PLATFORM_TOKEN") != "" || os.Getenv("EXTENSION_TOKENS") != "" {
+		os.Exit(2)
+	}
+	fmt.Print("你好\nsecond\n")
+	fmt.Fprintln(os.Stderr, "warning")
+	os.Exit(7)
 }
 
-func TestCLISession(t *testing.T) {
+func helperCommand(t *testing.T) object {
 	path, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	conf, _ := json.Marshal(programList{"helper": {path, "-test.run=^TestCLIHelper$"}})
-	t.Setenv("CLI_PROGRAMS", string(conf))
 	t.Setenv("YZ_TEST_CHILD", "1")
+	return object{"argv": []any{path, "-test.run=^TestCLIHelper$"}}
+}
+
+func TestCLIDirectResult(t *testing.T) {
 	c := testClient(t)
-	if _, err := c.invoke(t.Context(), "open", arguments{Protocol: "cli", Params: object{"program": path}}); err == nil {
-		t.Fatal("unregistered executable accepted")
+	t.Setenv("PLATFORM_TOKEN", "private")
+	t.Setenv("EXTENSION_TOKENS", "private")
+	a := grantTest(t, c, "cli", helperCommand(t))
+	result := mustCall(t, c, "open", a).(object)
+	if result["stdout"] != "你好\nsecond\n" || result["stderr"] != "warning\n" || result["exitCode"] != 7 || len(result) != 3 || len(c.sessions) != 0 {
+		t.Fatal(result)
 	}
-	a := arguments{Protocol: "cli", Params: object{"program": "helper"}}
-	id := mustCall(t, c, "open", a).(object)["sessionId"].(string)
-	read := arguments{Session: id, Operation: "read", Params: object{"timeoutMs": float64(5000)}}
-	ready := mustCall(t, c, "input", read).(object)
-	if ready["stream"] != "stderr" || ready["text"] != "ready\n" {
-		t.Fatal(ready)
-	}
-	short := read
-	short.Params = object{"timeoutMs": float64(5)}
-	if _, err := c.invoke(t.Context(), "input", short); err == nil {
-		t.Fatal("expected timeout")
-	}
-	for _, text := range []string{"你好\n", "end\n"} {
-		write := arguments{Session: id, Operation: "write", Params: object{"text": text}}
-		if mustCall(t, c, "output", write).(object)["accepted"] != true {
-			t.Fatal("write not accepted")
+}
+
+func TestCLIRevocation(t *testing.T) {
+	c := testClient(t)
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("YZ_MARKER", marker)
+	a := grantTest(t, c, "cli", helperCommand(t))
+	done := make(chan error, 1)
+	go func() { _, err := c.invoke(t.Context(), "open", a); done <- err }()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := os.Stat(marker); err == nil {
+			break
 		}
-		msg := mustCall(t, c, "input", read).(object)
-		if msg["stream"] != "stdout" || msg["text"] != text {
-			t.Fatal(msg)
+		if time.Now().After(deadline) {
+			t.Fatal("child not started")
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := c.invoke(t.Context(), "input", read); !errors.Is(err, io.EOF) {
-		t.Fatal(err)
-	}
-	mustCall(t, c, "close", arguments{Session: id})
-	id = mustCall(t, c, "open", a).(object)["sessionId"].(string)
-	proc := c.sessions[id].channel.(*process)
-	mustCall(t, c, "close", arguments{Session: id})
-	if proc.cmd.ProcessState == nil {
-		t.Fatal("process not reaped")
+	grantTest(t, c, "cli", object{"argv": []any{"echo", "changed"}})
+	select {
+	case err := <-done:
+		if err != denied {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("revoked child still running")
 	}
 }
 
@@ -83,18 +87,17 @@ func TestForward(t *testing.T) {
 	defer target.Close()
 	port := float64(target.Addr().(*net.TCPAddr).Port)
 	for _, ip := range []string{"0.0.0.0", "::", "not-an-ip"} {
-		if _, err := c.invoke(t.Context(), "open", arguments{Protocol: "port-forward", Params: object{"host": "127.0.0.1", "port": port, "listenIp": ip}}); err == nil {
+		if err := c.replaceResources([]resource{fixture("port-forward", object{"host": "127.0.0.1", "port": port, "listenIp": ip})}); err == nil {
 			t.Fatal(ip)
 		}
 	}
-	id := mustCall(t, c, "open", arguments{Protocol: "port-forward", Params: object{"host": "127.0.0.1", "port": port}}).(object)["sessionId"].(string)
-	read := arguments{Session: id, Operation: "address"}
-	endpoint := mustCall(t, c, "input", read).(object)
-	if endpoint["type"] != "endpoint" || endpoint["ip"] != "127.0.0.1" || endpoint["port"] != mustCall(t, c, "input", read).(object)["port"] {
+	endpoint := mustCall(t, c, "open", grantTest(t, c, "port-forward", object{"host": "127.0.0.1", "port": port})).(object)
+	id := endpoint["sessionId"].(string)
+	if id == "" || endpoint["ip"] != "127.0.0.1" || endpoint["port"] == nil {
 		t.Fatal(endpoint)
 	}
-	if _, err := c.invoke(t.Context(), "output", read); err == nil {
-		t.Fatal("unexpected output")
+	if _, err := c.invoke(t.Context(), "input", arguments{Session: id, Operation: "address"}); err != denied {
+		t.Fatal(err)
 	}
 	addr := net.JoinHostPort(endpoint["ip"].(string), fmt.Sprint(endpoint["port"]))
 	deadline := time.Now().Add(3 * time.Second)
@@ -134,5 +137,51 @@ func TestForward(t *testing.T) {
 	if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
 		conn.Close()
 		t.Fatal("listener still open")
+	}
+}
+
+func TestCLIFixedCommand(t *testing.T) {
+	c := testClient(t)
+	r := fixture("cli", object{"argv": []any{"echo", "123456"}})
+	legacy := fixture("cli", object{"program": "alias"})
+	if c.replaceResources([]resource{legacy}) == nil {
+		t.Fatal("legacy alias accepted")
+	}
+	legacy = r
+	legacy.Rules = []rule{{"input", "read", object{}, []string{}}}
+	if c.replaceResources([]resource{legacy}) == nil {
+		t.Fatal("legacy operation accepted")
+	}
+	missing := fixture("cli", object{"argv": []any{"yingzhao-missing-command-for-test"}})
+	missing.ID = "missing"
+	if err := c.replaceResources([]resource{r, missing}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.sessions) != 0 {
+		t.Fatal("delivery started a process")
+	}
+	if _, err := c.invoke(t.Context(), "open", arguments{Resource: "missing"}); err == nil {
+		t.Fatal("missing executable opened")
+	}
+	if _, err := c.dispatch(t.Context(), nil, "open", object{"resourceId": "sample", "argv": []any{"other"}}); err == nil {
+		t.Fatal("command override accepted")
+	}
+	msg := mustCall(t, c, "open", arguments{Resource: "sample"}).(object)
+	if msg["stdout"] != "123456\n" || msg["stderr"] != "" || msg["exitCode"] != 0 || len(c.sessions) != 0 {
+		t.Fatal(msg)
+	}
+}
+
+func TestCLIArguments(t *testing.T) {
+	c := testClient(t)
+	for _, args := range [][]any{{}, {" "}, {"../echo"}, {"sh", "-c", "echo"}, {"echo", "a\nb"}, {"echo", "a\x00b"}, {"echo", 1}} {
+		if err := c.replaceResources([]resource{fixture("cli", object{"argv": args})}); err == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+	a := grantTest(t, c, "cli", object{"argv": []any{"printf", "<%s><%s><%s>", "a b", "", "$HOME"}})
+	msg := mustCall(t, c, "open", a).(object)
+	if msg["stdout"] != "<a b><><$HOME>" {
+		t.Fatal(msg)
 	}
 }

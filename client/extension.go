@@ -157,16 +157,23 @@ func (c *client) remove(p *protocol, disconnected bool) {
 	changed := c.protocols[p.ID] == p
 	if changed {
 		delete(c.protocols, p.ID)
-	}
-	if disconnected {
-		p.disconnected = true
-		for id, s := range c.sessions {
-			if s.protocol == p {
-				delete(c.sessions, id)
+		for id, g := range c.grants {
+			if g.Protocol == p.ID {
+				g.cancel()
+				delete(c.grants, id)
 			}
 		}
 	}
+	closing := c.detachRevoked()
 	c.mu.Unlock()
+	// The stream loop must stay available to handle Close replies.
+	if !disconnected {
+		go func() {
+			for _, s := range closing {
+				s.close()
+			}
+		}()
+	}
 	if changed {
 		c.report()
 	}
@@ -211,6 +218,14 @@ func (r *remote) call(ctx context.Context, kind, op string, params object) (any,
 		}
 		return m.Result, nil
 	case <-ctx.Done():
+		// The extension may finish opening after the caller disconnects.
+		if kind == "Open" {
+			go func() {
+				if reply := <-req.reply; reply.Error == "" {
+					r.close()
+				}
+			}()
+		}
 		return nil, ctx.Err()
 	}
 }

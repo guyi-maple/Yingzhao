@@ -44,3 +44,27 @@ p{margin:0;color:#75839b}
  .detail{padding:14px}summary.row{grid-template-columns:1fr 1fr 12px;gap:8px}summary:after{grid-area:1/3}
  summary span{grid-column:1/4}.heading small{font-size:12px}
 }
+#management .heading,footer,.check,.resource label{display:flex;align-items:center;gap:12px}
+#management .heading{justify-content:space-between}
+#management button,dialog button{color:#3856ce;padding:7px 11px;border-radius:8px}
+#management button:hover,dialog button:hover{background:#edf1ff}
+#management .primary,dialog .primary{background:#405fe3;color:white;padding:9px 18px}
+#management .primary:hover,dialog .primary:hover{background:#304dc3}
+button:disabled{opacity:.55;cursor:default}
+#resourceList>p{padding:32px;text-align:center}
+.resource{display:grid;grid-template-columns:1fr .55fr 1.4fr auto;gap:16px;align-items:center;padding:18px 24px;overflow-wrap:anywhere}
+.resource+.resource,footer{border-top:1px solid #e7ebf2}
+.resource .active{color:#087758}
+.resource button:last-child,#formError{color:#b93440}
+dialog{border:0;color:inherit;border-radius:16px;width:min(580px,94vw);padding:0;box-shadow:0 20px 80px #17264833}
+dialog::backdrop{background:#16234c66}
+form{padding:24px}dialog h2{font-size:20px}dialog h3{font-size:15px;margin-bottom:6px}
+dialog label{display:block;margin:10px 0;overflow-wrap:anywhere}
+dialog textarea,dialog input:not([type=checkbox]),dialog select{display:block;width:100%;font:inherit;border:1px solid #cfd8ea;border-radius:8px;padding:8px 10px;margin:4px 0;color:inherit}
+dialog input:disabled{background:#eef2f8}dialog summary{cursor:pointer;padding:9px}
+.check{gap:6px;cursor:pointer}.check input{accent-color:#405fe3}
+.rule{background:#f6f8fd;border-radius:10px;padding:2px 14px;margin:10px 0}
+.rule .check{font-size:13px}.rule label .check{color:#526589;margin:2px 0}
+footer{justify-content:flex-end;padding-top:16px;margin-top:16px}
+#formError{margin-top:12px}
+@media(max-width:760px){.resource{grid-template-columns:1fr auto;padding:15px}.resource>div:nth-child(n+3){grid-column:1/-1}}

@@ -63,4 +63,31 @@ func TestReportLatestAfterAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(3)
+	list := object{"type": "resourceList", "clientId": "edge-01", "formatVersion": "1.0", "revision": 1, "resources": []resource{fixture("mcp", mcpParams("https://example.com"))}}
+	for _, revision := range []int{1, 1, 2, 3} {
+		list["revision"] = revision
+		if revision == 2 {
+			list["resources"] = []resource{}
+		}
+		if revision == 3 {
+			list["resources"] = []resource{fixture("mcp", mcpParams("https://example.com"))}
+		}
+		if err := socket.WriteJSON(list); err != nil {
+			t.Fatal(err)
+		}
+		var ack object
+		if err := socket.ReadJSON(&ack); err != nil || ack["type"] != "resourceAck" || ack["status"] != "applied" || ack["revision"] != float64(revision) {
+			t.Fatal(err, ack)
+		}
+		if (len(c.catalog()) == 0) != (revision == 2) {
+			t.Fatal(c.catalog())
+		}
+	}
+	socket.Close()
+	for i := 0; i < 100 && len(c.catalog()) != 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	if len(c.catalog()) != 0 {
+		t.Fatal("disconnect retained grants")
+	}
 }

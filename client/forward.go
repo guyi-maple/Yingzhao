@@ -15,7 +15,7 @@ type forward struct {
 	workers  sync.WaitGroup
 }
 
-func openForward(_ context.Context, _ string, p object) (channel, error) {
+func listenIP(p object) (net.IP, error) {
 	ip := net.IPv4(127, 0, 0, 1)
 	if raw, ok := p["listenIp"].(string); ok {
 		ip = net.ParseIP(raw)
@@ -23,12 +23,19 @@ func openForward(_ context.Context, _ string, p object) (channel, error) {
 			return nil, errors.New("listenIp must be a specific local IP")
 		}
 	}
+	return ip, nil
+}
+func openForward(parent context.Context, _ string, p object) (channel, error) {
+	ip, err := listenIP(p)
+	if err != nil {
+		return nil, err
+	}
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: ip})
 	if err != nil {
 		return nil, err
 	}
-	// The listener lives for the session, beyond the MCP open request.
-	ctx, cancel := context.WithCancel(context.Background())
+	// The listener lives for the session, beyond the open request.
+	ctx, cancel := context.WithCancel(parent)
 	f := &forward{listener: listener, cancel: cancel}
 	target := net.JoinHostPort(p["host"].(string), fmt.Sprint(p["port"]))
 	f.workers.Add(1)
@@ -69,8 +76,12 @@ func (f *forward) accept(ctx context.Context, target string) {
 }
 
 func (f *forward) invoke(context.Context, string, string, object) (any, error) {
+	return nil, denied
+}
+
+func (f *forward) endpoint(id string) object {
 	addr := f.listener.Addr().(*net.TCPAddr)
-	return object{"type": "endpoint", "ip": addr.IP.String(), "port": addr.Port}, nil
+	return object{"sessionId": id, "ip": addr.IP.String(), "port": addr.Port}
 }
 func (f *forward) close() error {
 	err := f.listener.Close()

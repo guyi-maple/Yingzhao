@@ -1,127 +1,73 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
-// Each entry fixes both the executable and its arguments on the device.
-type programList map[string][]string
-
-type process struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	messages chan object
-	stop     chan struct{}
-	exited   chan struct{}
+// Validate the wire representation without looking up or starting the executable.
+func cliArgs(p object) ([]string, error) {
+	values, ok := p["argv"].([]any)
+	if !ok || len(values) == 0 || len(p) != 1 {
+		return nil, invalidList
+	}
+	argv := make([]string, len(values))
+	for i, v := range values {
+		arg, ok := v.(string)
+		if !ok || strings.ContainsAny(arg, "\x00\r\n") {
+			return nil, invalidList
+		}
+		argv[i] = arg
+	}
+	name := argv[0]
+	if strings.TrimSpace(name) == "" || (!filepath.IsAbs(name) && (filepath.Base(name) != name || name == "." || name == "..")) {
+		return nil, invalidList
+	}
+	switch strings.TrimSuffix(strings.ToLower(filepath.Base(name)), ".exe") {
+	case "sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish", "cmd", "powershell", "pwsh":
+		return nil, invalidList
+	}
+	return argv, nil
 }
 
-func (programs programList) open(_ context.Context, _ string, p object) (channel, error) {
-	argv := programs[p["program"].(string)]
-	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
-		return nil, errors.New("program not authorized or missing absolute executable path")
+func runCLI(ctx context.Context, p object) (object, error) {
+	argv, err := cliArgs(p)
+	if err != nil {
+		return nil, err
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// Resolve PATH only at open. Never execute a relative PATH match or parse shell text.
+	path, err := exec.LookPath(argv[0])
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("relative executable path")
+	}
+	cmd := exec.CommandContext(ctx, path, argv[1:]...)
+	cmd.Args[0] = argv[0]
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "PLATFORM_TOKEN=") && !strings.HasPrefix(v, "EXTENSION_TOKENS=") && !strings.HasPrefix(v, "CLI_PROGRAMS=") {
+		if !strings.HasPrefix(v, "PLATFORM_TOKEN=") && !strings.HasPrefix(v, "EXTENSION_TOKENS=") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	proc := &process{cmd, stdin, make(chan object, 32), make(chan struct{}), make(chan struct{})}
-	var readers sync.WaitGroup
-	for stream, pipe := range map[string]io.ReadCloser{"stdout": stdout, "stderr": stderr} {
-		readers.Add(1)
-		go func() {
-			defer readers.Done()
-			proc.readStream(stream, pipe)
-		}()
-	}
-	go func() {
-		readers.Wait()
-		cmd.Wait()
-		close(proc.messages)
-		close(proc.exited)
-	}()
-	return proc, nil
-}
-
-func (p *process) readStream(stream string, pipe io.Reader) {
-	reader := bufio.NewReader(pipe)
-	for {
-		// Read available text without waiting for a newline or splitting UTF-8.
-		var text strings.Builder
-		for {
-			r, _, err := reader.ReadRune()
-			if err != nil {
-				break
-			}
-			text.WriteRune(r)
-			if reader.Buffered() == 0 || r == '\n' {
-				break
-			}
-		}
-		if text.Len() == 0 {
-			return
-		}
-		select {
-		case p.messages <- object{"stream": stream, "text": text.String()}:
-		case <-p.stop:
-			return
-		}
-	}
-}
-
-func (p *process) invoke(ctx context.Context, _, op string, params object) (any, error) {
-	if op == "write" {
-		_, err := io.WriteString(p.stdin, params["text"].(string))
-		return nil, err
-	}
-	if ms, _ := params["timeoutMs"].(float64); ms > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
-		defer cancel()
-	}
-	select {
-	case msg, ok := <-p.messages:
-		if !ok {
-			return nil, io.EOF
-		}
-		return msg, nil
-	case <-ctx.Done():
+	// A nil Stdin supplies EOF. Run drains both pipes concurrently and reaps the child.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 2 * time.Second
+	err = cmd.Run()
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case <-p.stop:
-		return nil, io.ErrClosedPipe
 	}
-}
-
-func (p *process) close() error {
-	close(p.stop)
-	p.stdin.Close()
-	p.cmd.Process.Kill()
-	<-p.exited
-	return nil
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {
+		return nil, err
+	}
+	return object{"stdout": stdout.String(), "stderr": stderr.String(), "exitCode": cmd.ProcessState.ExitCode()}, nil
 }

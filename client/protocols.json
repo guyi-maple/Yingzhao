@@ -1,48 +1,60 @@
 [
   {
     "protocolId":"http", "name":"HTTP",
-    "openParams":{"type":"object","properties":{"baseUrl":{"type":"string","pattern":"^https?://.+"}},"required":["baseUrl"],"additionalProperties":false},
-    "input":[],
-    "operations":[{
-      "operation":"request",
-      "paramsSchema":{
-        "type":"object",
-        "properties":{
-          "method":{"type":"string","minLength":1},
-          "path":{"type":"string","pattern":"^/"},
-          "headers":{"type":"object","additionalProperties":{"type":"string"}},
-          "body":{"type":"string","description":"UTF-8 text"}
-        },
-        "required":["method","path"],"additionalProperties":false
+    "openParams":{
+      "type":"object",
+      "properties":{
+        "baseUrl":{"type":"string","pattern":"^https?://.+"},
+        "method":{"type":"string","minLength":1},
+        "path":{"type":"string","pattern":"^/([^/]|$)"},
+        "headers":{"type":"object","additionalProperties":{"type":"string"}},
+        "body":{"type":"string"},
+        "allowedParams":{"enum":[[],["body"]]}
       },
-      "resultSchema":{
-        "type":"object",
-        "properties":{
-          "status":{"type":"integer"},
-          "headers":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},
-          "body":{"type":"string"},
-          "base64":{"type":"boolean","description":"Whether body is Base64 encoded"}
-        },
-        "required":["status","headers","body","base64"]
-      }
-    }]
+      "required":["baseUrl","method","path","allowedParams"],
+      "if":{"required":["body"]},"then":{"properties":{"allowedParams":{"const":[]}}},
+      "additionalProperties":false
+    },
+    "openResultSchema":{
+      "type":"object",
+      "properties":{
+        "status":{"type":"integer"},
+        "headers":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}},
+        "body":{"type":"string"},
+        "base64":{"type":"boolean"}
+      },
+      "required":["status","headers","body","base64"]
+    },
+    "input":[], "operations":[]
   },
   {
     "protocolId":"mcp", "name":"MCP",
-    "openParams":{"type":"object","properties":{"url":{"type":"string","pattern":"^https?://.+"}},"required":["url"],"additionalProperties":false},
-    "input":[],
-    "operations":[
-      {
-        "operation":"listTools",
-        "paramsSchema":{"type":"object","properties":{},"additionalProperties":false},
-        "resultSchema":{"type":"object","properties":{"tools":{"type":"array"}},"required":["tools"]}
+    "openParams":{
+      "type":"object",
+      "properties":{
+        "url":{"type":"string","pattern":"^https?://.+"},
+        "operation":{"enum":["callTool","listTools"]},
+        "allowedParams":{"enum":[[],["arguments"]]},
+        "name":{"type":"string","minLength":1},
+        "arguments":{"type":"object"},
+        "toolNames":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}}
       },
-      {
-        "operation":"callTool",
-        "paramsSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}},"required":["name"],"additionalProperties":false},
-        "resultSchema":{"type":"object","properties":{"content":{"type":"array"},"isError":{"type":"boolean"}}}
-      }
-    ]
+      "required":["url","operation","allowedParams"],"additionalProperties":false,
+      "oneOf":[
+        {"properties":{"operation":{"const":"callTool"}},"required":["name"],"not":{"required":["toolNames"]},
+         "if":{"required":["arguments"]},"then":{"properties":{"allowedParams":{"const":[]}}}},
+        {"properties":{"operation":{"const":"listTools"},"allowedParams":{"const":[]}},
+         "required":["toolNames"],"not":{"anyOf":[{"required":["name"]},{"required":["arguments"]}]}}
+      ]
+    },
+    "openResultSchema":{
+      "type":"object",
+      "oneOf":[
+        {"type":"object","properties":{"tools":{"type":"array"}},"required":["tools"]},
+        {"type":"object","properties":{"content":{"type":"array"},"isError":{"type":"boolean"}},"required":["content"]}
+      ]
+    },
+    "input":[], "operations":[]
   },
   {
     "protocolId":"tcp", "name":"TCP",
@@ -63,16 +75,14 @@
   },
   {
     "protocolId":"cli", "name":"CLI",
-    "openParams":{"type":"object","properties":{"program":{"type":"string","minLength":1}},"required":["program"],"additionalProperties":false},
-    "input":[{
-      "operation":"read",
-      "paramsSchema":{"type":"object","properties":{"timeoutMs":{"type":"integer","minimum":0,"maximum":2147483647}},"additionalProperties":false},
-      "messageSchema":{"type":"object","properties":{"stream":{"enum":["stdout","stderr"]},"text":{"type":"string"}},"required":["stream","text"],"additionalProperties":false}
-    }],
-    "operations":[{
-      "operation":"write",
-      "paramsSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
-    }]
+    "openParams":{"type":"object","properties":{"argv":{"type":"array","minItems":1,"prefixItems":[{"type":"string","minLength":1}],"items":{"type":"string"}}},"required":["argv"],"additionalProperties":false},
+    "openResultSchema":{
+      "type":"object",
+      "properties":{"stdout":{"type":"string"},"stderr":{"type":"string"},"exitCode":{"type":"integer"}},
+      "required":["stdout","stderr","exitCode"],"additionalProperties":false
+    },
+    "input":[],
+    "operations":[]
   },
   {
     "protocolId":"port-forward", "name":"TCP 端口转发",
@@ -85,19 +95,16 @@
       },
       "required":["host","port"],"additionalProperties":false
     },
-    "input":[{
-      "operation":"address",
-      "paramsSchema":{"type":"object","properties":{},"additionalProperties":false},
-      "messageSchema":{
-        "type":"object",
-        "properties":{
-          "type":{"const":"endpoint"},
-          "ip":{"type":"string","anyOf":[{"format":"ipv4"},{"format":"ipv6"}]},
-          "port":{"type":"integer","minimum":1,"maximum":65535}
-        },
-        "required":["type","ip","port"],"additionalProperties":false
-      }
-    }],
+    "openResultSchema":{
+      "type":"object",
+      "properties":{
+        "sessionId":{"type":"string","minLength":1},
+        "ip":{"type":"string","anyOf":[{"format":"ipv4"},{"format":"ipv6"}]},
+        "port":{"type":"integer","minimum":1,"maximum":65535}
+      },
+      "required":["sessionId","ip","port"],"additionalProperties":false
+    },
+    "input":[],
     "operations":[]
   }
 ]
