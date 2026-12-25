@@ -6,17 +6,27 @@ Java 平台展示当前在线设备及每台设备最近一次上报的能力。
 
 使用 JDK 21、Maven 和 PostgreSQL。先创建数据库 `yingzhao`，为平台数据库用户授予创建和更新表的权限。默认 JDBC 地址为 `jdbc:postgresql://localhost:5432/yingzhao`，可通过 `SPRING_DATASOURCE_URL` 覆盖。JPA 管理 `device_snapshot` 表。
 
-在仓库根目录执行以下命令。示例凭据仅供本地联调，实际部署时通过环境配置注入独立令牌。
+在仓库根目录创建 `config/application.yml`，为每台设备配置独立令牌。示例密码和令牌仅供本地联调。
+
+```yaml
+yingzhao:
+  device:
+    tokens:
+      "[edge-01]": "example-only"
+```
+
+方括号用于保留设备 ID 中的下划线等字符，客户端填写 `edge-01`。可用 `openssl rand -hex 32` 生成令牌。修改配置后重启平台。
+
+在仓库根目录执行以下命令。
 
 ```sh
 mvn clean package
 export SPRING_DATASOURCE_USERNAME=yingzhao
 export SPRING_DATASOURCE_PASSWORD='替换为本地数据库密码'
-export DEVICE_TOKENS='{"edge-01":"example-only"}'
 java -jar target/Yingzhao-1.0-SNAPSHOT.jar
 ```
 
-打开 [在线设备页面](http://localhost:8080/)。页面每 3 秒刷新。未配置 DEVICE_TOKENS 时不接受任何设备连接。设备令牌仅用于 WebSocket 握手，页面和两个只读接口没有用户登录，请在可信网络中部署。跨网络接入时在平台前配置 TLS 和 WebSocket 转发，客户端使用 wss 地址。
+打开 [在线设备页面](http://localhost:8080/)。页面每 3 秒刷新。未配置 `yingzhao.device.tokens` 时不接受任何设备连接。设备令牌仅用于 WebSocket 握手，页面和两个只读接口没有用户登录，请在可信网络中部署。跨网络接入时在平台前配置 TLS 和 WebSocket 转发，客户端使用 wss 地址。
 
 在另一个终端按[客户端说明](client/README.md)构建并运行，保持标准输入打开。也可以在 MCP 宿主中为客户端配置相同的环境变量。
 

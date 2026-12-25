@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/yingzhao}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+yingzhao:
+  device:
+    tokens: {}

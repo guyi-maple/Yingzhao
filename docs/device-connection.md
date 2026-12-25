@@ -12,7 +12,7 @@
 | `CLIENT_ID` | 接入平台时显式配置的唯一设备标识。使用字母、数字、短横线和下划线，不使用本地默认值 `local` |
 | `PLATFORM_TOKEN` | 平台为该 clientId 配置的独立令牌，与本机 gRPC 扩展令牌分开 |
 
-客户端将 `/ws/devices/{clientId}` 追加到基础地址。设备 edge-01 的连接地址为 `wss://platform.example.com/ws/devices/edge-01`。握手请求携带 `Authorization: Bearer <PLATFORM_TOKEN>`。平台从部署配置读取 clientId 与令牌的对应关系，本期不增加凭据管理页面。令牌不进入 URL、能力快照、日志或 CLI 子进程环境。
+客户端将 `/ws/devices/{clientId}` 追加到基础地址。设备 edge-01 的连接地址为 `wss://platform.example.com/ws/devices/edge-01`。握手请求携带 `Authorization: Bearer <PLATFORM_TOKEN>`。平台从 Spring 配置 `yingzhao.device.tokens` 读取 clientId 与令牌的对应关系，本期不增加凭据管理页面。令牌不进入 URL、能力快照、日志或 CLI 子进程环境。
 
 | 握手结果 | 平台行为 | 客户端行为 |
 | --- | --- | --- |

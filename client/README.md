@@ -14,7 +14,7 @@ go build -buildvcs=false -o bin/client .
 | --- | --- | --- |
 | CLIENT_ID | local | 接入平台时需显式指定唯一标识，仅使用字母、数字、短横线和下划线 |
 | PLATFORM_URL | 空 | WebSocket 基础地址，如 wss://platform.example.com，不含设备路径 |
-| PLATFORM_TOKEN | 空 | 与平台 DEVICE_TOKENS 中本设备标识对应的独立令牌 |
+| PLATFORM_TOKEN | 空 | 与平台 `yingzhao.device.tokens` 中本设备标识对应的独立令牌 |
 | GRPC_PORT | 50051 | 扩展注册端口，仅监听 127.0.0.1。并行启动多个客户端时分配不同端口 |
 | CLI_PROGRAMS | {} | 本机授权的程序映射，默认不允许启动任何程序 |
 | EXTENSION_TOKENS | {} | JSON 对象，以协议标识为键、非空注册令牌为值。默认不接受任何扩展 |

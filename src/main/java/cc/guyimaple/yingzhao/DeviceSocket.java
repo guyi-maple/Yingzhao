@@ -2,6 +2,7 @@ package cc.guyimaple.yingzhao;
 
 import cc.guyimaple.yingzhao.Devices.Connection;
 import cc.guyimaple.yingzhao.Devices.Detail;
+import cc.guyimaple.yingzhao.device.config.DeviceProperties;
 import org.springframework.http.*;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -13,7 +14,6 @@ import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.socket.server.HandshakeInterceptor;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.JsonNode;
 
@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 
+/** 负责设备 WebSocket 鉴权、连接管理和能力快照接收。 */
 @Component
 class DeviceSocket extends TextWebSocketHandler implements WebSocketConfigurer, HandshakeInterceptor {
     private final Devices devices;
@@ -31,18 +32,20 @@ class DeviceSocket extends TextWebSocketHandler implements WebSocketConfigurer, 
     private final ObjectMapper json;
     private final Map<String, String> tokens;
 
-    DeviceSocket(Devices devices, Snapshots snapshots, ObjectMapper json) {
+    DeviceSocket(Devices devices, Snapshots snapshots, ObjectMapper json, DeviceProperties properties) {
         this.devices = devices;
         this.snapshots = snapshots;
         this.json = json;
-        tokens = json.readValue(System.getenv().getOrDefault("DEVICE_TOKENS", "{}"), new TypeReference<>() {});
+        this.tokens = properties.getTokens();
     }
 
+    /** 注册设备连接路径，并在握手前执行鉴权。 */
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(this, "/ws/devices/{clientId}").addInterceptors(this);
     }
 
+    /** 校验设备令牌，仅为首次连接的设备登记会话。 */
     @Override
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                    WebSocketHandler handler, Map<String, Object> attributes) {
@@ -68,6 +71,7 @@ class DeviceSocket extends TextWebSocketHandler implements WebSocketConfigurer, 
         return false;
     }
 
+    /** 握手失败时释放预先登记的连接。 */
     @Override
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                WebSocketHandler handler, Exception error) {
@@ -81,6 +85,7 @@ class DeviceSocket extends TextWebSocketHandler implements WebSocketConfigurer, 
         return (Connection) session.getAttributes().get("device");
     }
 
+    /** 将已建立的会话关联到设备连接。 */
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         var device = connection(session);
@@ -161,6 +166,7 @@ class DeviceSocket extends TextWebSocketHandler implements WebSocketConfigurer, 
         }
     }
 
+    /** 连接关闭时移除对应的在线记录。 */
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         var device = connection(session);
