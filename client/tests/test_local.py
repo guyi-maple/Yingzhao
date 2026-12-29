@@ -1,5 +1,7 @@
+import base64
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,10 +39,19 @@ REPORT = {
 
 @contextmanager
 def platform():
-    with subprocess.Popen([sys.executable, str(HERE.parents[1] / "server.py"), "--port", "0"],
-                          stdout=subprocess.PIPE, text=True) as process:
+    jar = HERE.parents[1] / "target/yingzhao-0.1.0.jar"
+    with subprocess.Popen(["java", "-jar", str(jar), "--server.port=0"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
         try:
-            yield process.stdout.readline().strip()
+            lines = []
+            for line in process.stdout:
+                lines.append(line)
+                if match := re.search(r"Tomcat started on port (\d+)", line):
+                    url = "http://127.0.0.1:" + match[1]
+                if "Started Yingzhao in" in line:
+                    yield url
+                    return
+            raise RuntimeError("".join(lines[-30:]))
         finally:
             process.terminate()
 
@@ -167,6 +178,7 @@ class LocalTest(unittest.TestCase):
                 self.assertEqual(submit(url, info)["tools"], [])
         tool = candidate["tools"][0]
         binding = candidate["bindings"]["extract_frame"]
+        self.assertEqual(base64.b64decode(binding["sample"]), (HERE / "sample.mkv").read_bytes())
         for update in (dict(program="sh"), dict(version="bad"), dict(tools=[tool, tool]),
                        dict(tools=[dict(tool, inputSchema={})]), dict(tools=[]),
                        dict(bindings={}), dict(tools=[dict(tool, name="import_file")])):

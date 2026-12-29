@@ -22,7 +22,7 @@
 
 ### 验收记录
 
-同一客户端在 Ubuntu 24.04 上同步 GNU wc 9.4 与 FFmpeg 6.1.1。前者使用通用入口，后者由平台配置驱动。FFmpeg 共采集 1,973 条记录，包含七类去重后的 1,963 个主题，逐项核对了查询参数和路径。平台关闭后，MCP 服务同时列出 `import_file`、`extract_frame` 和 `count_lines`。两次截图的文件内容一致，三行文本返回 3。9 项测试通过，复测见[运行说明](../README.md)。
+同一客户端在 Ubuntu 24.04 上同步 GNU wc 9.4 与 FFmpeg 6.1.1。前者使用通用入口，后者由平台配置驱动。FFmpeg 共采集 1,973 条记录，包含七类去重后的 1,963 个主题，逐项核对了查询参数和路径。服务端迁移至 Java 21、Spring Boot 4.2.1、Spring Data JPA 和 PostgreSQL 17 后，使用两份完整帮助数据核对了新旧接口响应，结果一致。平台关闭后，MCP 服务同时列出 `import_file`、`extract_frame` 和 `count_lines`。两次截图的文件内容一致，三行文本返回 3。9 项测试通过，复测见[运行说明](../README.md)。
 
 ## V0.2 规则扩展与评测
 
