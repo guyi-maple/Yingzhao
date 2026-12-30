@@ -1,4 +1,4 @@
-# Yingzhao V0.1
+# Yingzhao V0.2
 
 在 TOML 文件中选择要暴露的 CLI。客户端先按名称和版本向平台查询 MCP 定义。首次遇到该版本时，客户端才采集帮助，云平台调用大模型生成工具，校验后写入 PostgreSQL。其他客户端可以复用同一份定义。客户端逐项校验定义后发布，调用时才在隔离环境执行。
 
@@ -26,10 +26,10 @@ PostgreSQL 17 仅监听 `127.0.0.1:5432`，数据库为 `yingzhao`。开发环�
 
 ```sh
 mvn clean package
-java -jar target/yingzhao-0.1.0.jar
+java -jar target/yingzhao-0.2.0.jar
 ```
 
-默认监听 `127.0.0.1:8787`。V0.1 限可信团队使用。需要跨主机访问时应通过受控网络提供服务。平台自动创建 `cli_definition` 表，保留旧 `cli_rule` 表但不再读取它。没有模型配置时仍可读取已缓存定义，新生成请求返回 503。
+默认监听 `127.0.0.1:8787`。V0.2 限可信团队使用。需要跨主机访问时应通过受控网络提供服务。平台自动创建 `cli_definition` 表，保留旧 `cli_rule` 表但不再读取它。没有模型配置时仍可读取已缓存定义，新生成请求返回 503。
 
 ## 同步客户端
 
@@ -111,3 +111,18 @@ PYTHONPATH=client .venv/bin/python -m unittest discover -s client/tests -v
 ```
 
 测试使用真实 Java 平台、PostgreSQL、Bubblewrap 和 MCP 客户端。模型接口由本地 HTTP 测试替身提供，测试不消耗外部模型额度。
+
+## V0.2 固定样本评测
+
+[评测报告](docs/evaluation-v0.2.md) · [预期命令、工具与用例](client/tests/evaluate.py)
+
+在完成上述构建和测试依赖安装后，确认可执行 `ffmpeg`、`ffprobe` 和 `kubectl`。评测会重新生成两款 CLI 的工具定义。**请使用独立测试库**，避免替换日常使用的同版本缓存。默认启动临时 Java 服务和模拟模型。以下命令假设已创建空库 `yingzhao_eval`，账号变量与启动平台时一致。
+
+```sh
+SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/yingzhao_eval \
+  PYTHONPATH=client .venv/bin/python client/tests/evaluate.py > target/evaluation.json
+```
+
+终端显示采集和生成进度，JSON 记录各程序的样本数、通过率、漏采、误匹配、调用失败和跳过原因。任一指标未全部通过或有用例跳过时进程返回非零。评测使用临时客户端目录和无凭证样例，不读取本机集群配置。
+
+如需对接真实模型，可在上述命令的脚本名后添加 `--test-platform http://127.0.0.1:8788`，地址换为已启动的独立测试平台。该模式会向指定平台上报脱敏帮助并强制重建定义，产生模型调用费用。评测按固定参数与命令严格匹配，同一用途的其他实现可能被判为不匹配。

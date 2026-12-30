@@ -37,7 +37,7 @@ REPORT = {
     "help": [
         {"path": [], "args": ["-h"], "text": "usage: ffmpeg [options] -i infile"},
         {"path": ["full"], "args": ["-h", "full"],
-         "text": "-t duration\n-ss time_off set start\n-vframes number set count\n-protocol_whitelist\n-format_whitelist"},
+         "text": "-vn no video\n-t duration\n-ss time_off set start\n-vframes number set count\n-protocol_whitelist\n-format_whitelist"},
         {"path": ["encoder", "png"], "args": ["-h", "encoder=png"], "text": "Encoder png [PNG]"},
     ],
 }
@@ -48,7 +48,7 @@ def platform(model=True, path="/chat/completions"):
     stub = model_stub.start()
     env = dict(os.environ, YINGZHAO_MODEL="test", YINGZHAO_MODEL_KEY="test-only",
                YINGZHAO_MODEL_URL=f"http://127.0.0.1:{stub.server_port}{path}" if model else "")
-    jar = HERE.parents[1] / "target/yingzhao-0.1.0.jar"
+    jar = HERE.parents[1] / "target/yingzhao-0.2.0.jar"
     with subprocess.Popen(["java", "-jar", str(jar), "--server.port=0"],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
         try:
@@ -83,7 +83,7 @@ async def exercise(root):
     async with stdio_client(params) as streams, ClientSession(*streams) as client:
         await client.initialize()
         tools = (await client.list_tools()).tools
-        assert {t.name for t in tools} == {"import_file", "extract_frame", "count_lines", "trim_video"}
+        assert {t.name for t in tools} == {"import_file", "extract_frame", "count_lines", "trim_video", "extract_audio"}
         assert all("bindings" not in t.model_dump() for t in tools)
         print("tools/list:", [t.name for t in tools])
         text = (await client.call_tool("import_file", {"name": "lines.txt"})).structuredContent
@@ -192,7 +192,7 @@ class LocalTest(unittest.TestCase):
         main = HERE.parents[1] / "src/main"
         for path in [*HERE.parent.glob("*.py"), *main.rglob("*.java"), *main.rglob("*.txt")]:
             self.assertNotRegex(path.read_text().lower(),
-                                r"ffmpeg|kubectl|extract_frame|count_lines|vframes|\bwc\b|frame[.]png")
+                                r"ffmpeg|kubectl|extract_frame|extract_audio|trim_video|current_context|list_clusters|count_lines|vframes|\bwc\b|frame[.]png")
 
     def test_redaction(self):
         info = deepcopy(REPORT)
@@ -225,9 +225,9 @@ class LocalTest(unittest.TestCase):
             self.assertEqual(a, httpx.post(url + "/tools/lookup", json={
                 "program": "ffmpeg", "version": report["version"]}, trust_env=False).json())
         candidate = a
-        tool = candidate["tools"][0]
+        tool = next(t for t in candidate["tools"] if t["name"] == "extract_frame")
         binding = candidate["bindings"]["extract_frame"]
-        self.assertEqual(set(candidate["bindings"]), {"extract_frame", "trim_video"})
+        self.assertEqual(set(candidate["bindings"]), {"extract_frame", "trim_video", "extract_audio"})
         self.assertIn("unsafe", candidate["rejected"][0])
         self.assertEqual(len(check(dict(a, tools=[{}, tool]), report)["tools"]), 1)
         for update in (dict(program="sh"), dict(version="bad"),
@@ -257,10 +257,10 @@ class LocalTest(unittest.TestCase):
             long["help"].append(dict(path=["last_command"], args=[], text="last summary " + "y" * 200 + " REQUESTED"))
             long["help"][0]["text"] += " -t value" + " help" * 19000
             model_stub.Model.calls.clear()
-            self.assertEqual(set(submit(url, long)["bindings"]), {"extract_frame", "trim_video"})
+            self.assertEqual(set(submit(url, long)["bindings"]), {"extract_frame", "trim_video", "extract_audio"})
             self.assertEqual(len(model_stub.Model.calls), 2)
             overview, context = model_stub.Model.calls
-            self.assertEqual(context.count("\n目标 "), 2)
+            self.assertEqual(context.count("\n目标 "), 3)
             self.assertLess(len(overview), 24100)
             self.assertIn("last_command", overview)
             self.assertNotIn("REQUESTED", overview)

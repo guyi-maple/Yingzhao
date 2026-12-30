@@ -31,6 +31,10 @@ class Model(BaseHTTPRequestHandler):
                           inputs={"a": file, "b": file, "number": {"type": "boolean", "flag": "-n"}})]
         if text.startswith("echo "):
             tools = [dict(name="say", description="打印", args=["$message"], inputs={"message": {"type": "string"}})]
+        if text.startswith("kubectl "):
+            tools = [dict(name=name, description=command, inputs={"config": file},
+                          args=["config", command, "--kubeconfig", "$config"])
+                     for name, command in [("current_context", "current-context"), ("list_clusters", "get-clusters")]]
         if text.startswith("ffmpeg "):
             video = dict(type="file", mime="video/*")
             tools = [
@@ -42,10 +46,12 @@ class Model(BaseHTTPRequestHandler):
                 dict(name="trim_video", description="裁剪", inputs=dict(video=video, duration=dict(type="number")),
                      args=["-i", "$video", "-t", "$duration", "$output"],
                      output=dict(name="clip.mp4", mime="video/mp4")),
+                dict(name="extract_audio", description="提取音频", inputs=dict(video=video),
+                     args=["-i", "$video", "-vn", "$output"], output=dict(name="audio.wav", mime="audio/x-wav")),
                 dict(name="unsafe", description="越界", inputs={}, args=["/bin/sh"])]
         if "bad-template" in text:
             tools[0]["args"].insert(0, "/bin/sh")
-        if "unavailable" in text:
+        if text.startswith("wc unavailable") or text.strip().endswith("\nunavailable"):
             self.send_error(503)
             return
         reply = {"description": "测试软件", "tools": [] if "no-tools" in text else tools}
@@ -54,7 +60,11 @@ class Model(BaseHTTPRequestHandler):
                 dict(name="count_lines", description="行数", keywords=["--lines"])]}
             if text.startswith("ffmpeg "):
                 reply["capabilities"] = [dict(name=tool["name"], description=tool["description"], keywords=[flag, "last_command"])
-                                         for tool, flag in zip(tools, ["-vframes", "-t"]) if flag in text]
+                                         for tool, flag in zip(tools, ["-vframes", "-t", "-vn"])]
+            if text.startswith("kubectl "):
+                reply["capabilities"] = [dict(name=tool["name"], description=tool["description"],
+                                              keywords=["config " + tool["args"][1], "--kubeconfig"])
+                                         for tool in tools if tool["args"][1] in text]
             if "batch-test" in text:
                 reply["capabilities"] = [dict(name=f"task{i}", keywords=["--lines"]) for i in range(13)]
         elif "batch-test" in text:
