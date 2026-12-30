@@ -3,6 +3,7 @@ import asyncio
 import json
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 from mcp.server.lowlevel import Server
@@ -15,15 +16,36 @@ from provider import version
 from sync import sync
 
 
-def load(root):
+def configuration(path):
+    config = tomllib.loads(path.read_text())
+    entries = config["programs"]
+    if not isinstance(entries, list) or not all(isinstance(x, str) and x for x in entries):
+        raise ValueError("programs 必须是程序名或路径数组")
+    programs = {}
+    for entry in entries:
+        name = Path(entry).name
+        if name in programs:
+            raise ValueError(f"重复的程序名：{name}")
+        found = shutil.which(entry)
+        programs[name] = Path(found).absolute() if found else None
+    return config["platform"], programs, config.get("profiles", {})
+
+
+def load(root, programs):
     registry = {}
-    for path in sorted((root / "verified/programs").glob("*.json")):
+    for name, configured in programs.items():
+        path = root / "verified/programs" / (name + ".json")
+        if not configured or not path.is_file():
+            continue
         record = json.loads(path.read_text())
         program = Path(record["path"])
-        if not program.is_file() or version(program) != record["version"]:
+        if configured != program or not program.is_file() or version(program) != record["version"]:
             print(f"{program.name} 已变化，请重新同步", file=sys.stderr)
             continue
         catalog = record["catalog"]
+        if catalog.get("format") != 2:
+            print(f"{name} 定义格式已变化，请重新同步", file=sys.stderr)
+            continue
         for tool in catalog["tools"]:
             name = tool["name"]
             if name in registry:
@@ -32,9 +54,9 @@ def load(root):
     return registry
 
 
-async def serve(root):
+async def serve(root, programs):
     files = Files(root)
-    registry = load(root)
+    registry = load(root, programs)
     server = Server("yingzhao")
     tools = [Tool(name="import_file", description="从本地 input 目录按文件名导入普通文件",
                   inputSchema={"type": "object", "properties": {"name": {"type": "string"}},
@@ -60,17 +82,30 @@ async def serve(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(".yingzhao"))
-    commands = parser.add_subparsers(required=True, dest="command")
-    update = commands.add_parser("sync")
-    update.add_argument("--cli", required=True)
-    update.add_argument("--platform", default="http://127.0.0.1:8787")
-    commands.add_parser("serve")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_suffix(".toml"))
+    parser.add_argument("command", choices=["sync", "serve"])
+    parser.add_argument("--regenerate", nargs="?", const="*", metavar="PROGRAM",
+                        help="重新生成指定程序的定义，省略程序名则全部重新生成")
     args = parser.parse_args()
     root = args.root.resolve()
+    platform, programs, profiles = configuration(args.config)
+    if args.regenerate is not None and args.command != "sync":
+        parser.error("--regenerate 仅支持 sync")
+    if args.regenerate not in (None, "*") and args.regenerate not in programs:
+        parser.error("程序未在配置中声明")
     if args.command == "sync":
-        binary = shutil.which(args.cli)
-        if not binary:
-            parser.error("找不到可执行程序")
-        print(sync(root, Path(binary).absolute(), args.platform))
+        failed = False
+        for name, program in programs.items():
+            if args.regenerate not in (None, "*", name):
+                continue
+            try:
+                if not program:
+                    raise ValueError("找不到可执行程序")
+                print(name, sync(root, program, platform, programs,
+                                 regenerate=args.regenerate is not None, profile=profiles.get(name)), flush=True)
+            except Exception as exc:
+                failed = True
+                print(f"{name} 同步失败：{exc}", file=sys.stderr)
+        sys.exit(int(failed))
     else:
-        asyncio.run(serve(root))
+        asyncio.run(serve(root, programs))

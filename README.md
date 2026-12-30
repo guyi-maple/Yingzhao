@@ -1,86 +1,113 @@
 # Yingzhao V0.1
 
-指定一个 CLI，客户端递归读取帮助，平台按规则生成 MCP 工具列表。客户端在本地验证后发布工具，整个流程不调用大模型。
+在 TOML 文件中选择要暴露的 CLI。客户端先按名称和版本向平台查询 MCP 定义。首次遇到该版本时，客户端才采集帮助，云平台调用大模型生成工具，校验后写入 PostgreSQL。其他客户端可以复用同一份定义。客户端逐项校验定义后发布，调用时才在隔离环境执行。
 
-[设计方案](docs/platform-design.md) · [开发任务](docs/tasks.md)
+[设计方案](docs/platform-design.md) · [任务清单](docs/tasks.md)
 
-## 快速开始
+## 启动云平台
 
-在仓库根目录执行。验证环境为 Ubuntu 24.04、Python 3.12、FFmpeg 6.1.1 与 GNU coreutils 9.4。系统需提供 `bwrap`、`prlimit`、`file`，并允许 Bubblewrap 创建用户和网络命名空间。仅使用可信程序、平台及本人可写的工作目录。
-
-### 启动 Java 平台
-
-服务端使用 JDK 21、Maven、Spring Boot 4.2.1、Spring Data JPA 和 PostgreSQL。默认监听本机 8787 端口。先在终端一设置数据库连接，密码通过环境变量提供。请使用独立数据库，首次连接需要建表权限。
+使用 JDK 21、Maven、Spring Boot 4.2.1、Spring Data JPA 和 PostgreSQL。可在仓库根目录通过 [Compose](compose.yaml) 启动本地开发数据库。
 
 ```sh
-export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/yingzhao
-export SPRING_DATASOURCE_USERNAME=yingzhao
-export SPRING_DATASOURCE_PASSWORD="$(openssl rand -hex 18)"
+docker compose up -d --wait
+```
 
-# 新建本地开发数据库时执行。已有数据库请改用实际连接信息及密码，跳过此命令。
-docker run -d --name yingzhao-db -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=yingzhao -e POSTGRES_PASSWORD="$SPRING_DATASOURCE_PASSWORD" \
-  -v yingzhao-pg:/var/lib/postgresql/data postgres:17
+PostgreSQL 17 仅监听 `127.0.0.1:5432`，数据库为 `yingzhao`。开发环境的默认用户名和密码均为 `root`，与平台配置一致。若要自定义，请在首次启动前设置 `SPRING_DATASOURCE_USERNAME` 和 `SPRING_DATASOURCE_PASSWORD`，并在相同环境下启动 Java 服务。更改环境变量不会修改已有数据卷中的账号。使用 `docker compose down` 停止服务并保留数据。
 
-# 确认 PostgreSQL 已就绪，再启动服务
-mvn package
+已有数据库可跳过 Compose，直接设置 `SPRING_DATASOURCE_URL` 和上述账号变量。仅在平台进程的环境中配置以下变量，客户端无需模型凭证。
+
+| 变量 | 用途 |
+| --- | --- |
+| `YINGZHAO_MODEL_URL` | Chat Completions 接口地址。根地址和 /v1 基础地址自动追加 /chat/completions，完整地址原样使用 |
+| `YINGZHAO_MODEL` | 服务支持的模型名 |
+| `YINGZHAO_MODEL_KEY` | 可选的 Bearer 密钥 |
+
+确认 PostgreSQL 已就绪后运行以下命令。
+
+```sh
+mvn clean package
 java -jar target/yingzhao-0.1.0.jar
 ```
 
-请保管新建数据库的密码，后续连接使用相同密码。平台初始化 `cli_rule` 表，只补充缺失的内置规则，保留已存在的配置。客户端帮助原文不入库。
+默认监听 `127.0.0.1:8787`。V0.1 限可信团队使用。需要跨主机访问时应通过受控网络提供服务。平台自动创建 `cli_definition` 表，保留旧 `cli_rule` 表但不再读取它。没有模型配置时仍可读取已缓存定义，新生成请求返回 503。
 
-### 同步客户端
+## 同步客户端
 
-终端二安装依赖，分别同步两个 CLI。
+在另一终端使用 Python 3.11+，Linux 系统需提供 `bwrap`、`prlimit`、`file` 及用户和网络命名空间。仅选择可信原生程序和可信平台。
+
+编辑 [client/yingzhao.toml](client/yingzhao.toml)，程序可以用名称或绝对路径指定。
+
+```toml
+platform = "http://127.0.0.1:8787"
+programs = ["wc", "/usr/bin/ffmpeg"]
+```
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r client/requirements.txt
-.venv/bin/python client/yingzhao.py sync --cli wc
-.venv/bin/python client/yingzhao.py sync --cli /usr/bin/ffmpeg
+.venv/bin/python client/yingzhao.py sync
 ```
 
-`--cli` 支持程序名或路径。先请求 `/tools/profile`，按配置或通用帮助格式采集，再将脱敏后的完整帮助一次提交给 `/tools/generate`。FFmpeg 约需两千次帮助查询，可能需要几分钟。更换端口时使用 `export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/yingzhao
-export SPRING_DATASOURCE_USERNAME=yingzhao
-export SPRING_DATASOURCE_PASSWORD="$(openssl rand -hex 18)"
+可在 `sync` 或 `serve` 前传 `--config /path/to/client.toml --root /path/to/workdir`。两种模式使用同一份配置。移除程序后重启服务即停止暴露该程序。空列表只提供本地文件导入。
 
-# 新建本地开发数据库时执行。已有数据库请改用实际连接信息及密码，跳过此命令。
-docker run -d --name yingzhao-db -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=yingzhao -e POSTGRES_PASSWORD="$SPRING_DATASOURCE_PASSWORD" \
-  -v yingzhao-pg:/var/lib/postgresql/data postgres:17
+1. 客户端请求 `POST /tools/lookup`，仅提交 `program` 和 `version`。命中时输出 `cache_hit: True` 和零条采集记录。
+2. 未命中时，客户端用 `--help`、`-h`、`help` 递归采集帮助，并从根帮助识别扩展主题。每采集 100 页打印一次进度。程序需能在最小 Linux 沙箱中运行。
+3. 客户端将脱敏后的帮助一次提交到 `POST /tools/generate`。短帮助只调用一次模型。长帮助先由代码提取根帮助、命令目录和选项，调用一次模型发现能力。再按关键词检索原文，每批生成最多 4 项工具，服务端最多并发 3 次模型请求。假设发现 13 项能力，共调用模型 5 次。目录压缩可能遗漏冷门能力。平台不持久化帮助正文，用户文件留在客户端。
+4. 平台将候选逐项展开为 MCP Schema 和参数绑定。客户端独立校验，返回 `tools` 和被拒绝的 `rejected`。诊断见 `.yingzhao/work/<程序名>/`，其中包含本地原始帮助，请勿公开。
 
-# 确认 PostgreSQL 已就绪，再启动服务
-mvn package
-java -jar target/yingzhao-0.1.0.jar --port 8788`，在同步命令后追加 `--platform http://127.0.0.1:8788`。
+等待生成时，客户端每 5 秒向 `POST /tools/progress` 查询阶段，并在终端显示等待时间。以下为示例。
 
-- 工作记录位于 `.yingzhao/work/<程序名>/`，包括帮助原文、平台响应与结果。脱敏覆盖常见绝对路径及凭证格式。
-- 已验证清单位于 `.yingzhao/verified/programs/<程序名>.json`。每个程序独立替换，失败保留旧版，合法空清单只撤下该程序。旧版单工具清单需重新同步。
-- 同步后可关闭平台。工具定义变化时重启 MCP 服务，程序版本变化后重新同步。
+```text
+example 发现能力，帮助 800 页，提交 18520 字符，已等待 5 秒
+example 发现 13 项能力，生成批次 2/4，有效工具 8，失败批次 0，已等待 15 秒
+example 云端生成完成，耗时 23 秒
+```
 
-## 离线调用
+进度仅存于处理该请求的服务实例，生成结束后清除。若只看到等待时间，可查看该实例的日志。查询进度失败不会重新生成。90 秒超时作用于单次模型调用，整个同步可能更长。
 
-将以下命令配置为 MCP 客户端的 stdio 服务。如果客户端工作目录不同，请改用绝对路径。
+若自动探测无法识别某个程序的主题，可在客户端 TOML 末尾为该程序配置帮助查询。下例中 `example` 必须与配置中的程序名一致。配置会替代自动探测，`topics` 中的空串表示根帮助。列表第一行是标题，`column` 从 0 开始，可选 0、1 或 "auto"。
+
+```toml
+[profiles.example]
+prefix = []
+help = "--help"
+separator = "="
+topics = ["", "full"]
+lists = { module = { flag = "--modules", column = 0 } }
+```
+
+## 重新生成
+
+升级后先重启新版平台。旧格式的云端定义在普通同步时自动重建，旧格式的本地清单需要重新同步。已使用格式 2 的定义可以按需刷新。
+
+```sh
+# 仅重新生成已配置的 ffmpeg
+.venv/bin/python client/yingzhao.py sync --regenerate ffmpeg
+# 重新生成配置中的全部程序
+.venv/bin/python client/yingzhao.py sync --regenerate
+```
+
+强制同步会重新采集帮助并调用云端模型。只要有一个合法工具，新清单就会整体替换该名称和版本的旧清单。部分批次失败时仍发布成功的工具，请检查 `rejected`，旧清单中的工具可能减少。发现失败、全部批次失败或全部候选无效时保留旧数据。客户端仅在本机校验通过后替换对应的 `.yingzhao/verified/programs/` 文件。其他设备下次普通同步时获取新定义。已经运行的 MCP 服务需要重启。
+
+## 离线 MCP 调用
+
+同步成功后可以关闭平台。在 MCP 客户端中将下列命令配置为 stdio 服务。若工作目录不同，请使用绝对路径。
 
 ```sh
 .venv/bin/python client/yingzhao.py --root .yingzhao serve
 ```
 
-1. 用 `tools/list` 查看已发布工具。将文件放入服务创建的 `.yingzhao/input/`。
-2. 调用 `import_file`，传入 `{"name":"demo.mp4"}`，获得文件引用。导入会生成独立副本。
-3. 调用 `extract_frame`，参数 `video` 为完整文件引用，`seconds` 为 3。打开 `.yingzhao/output/<结果 id>/frame.png` 查看图片。
-4. 导入含三行且末尾有换行的纯文本文件，将引用作为 `count_lines` 的 `file` 参数。标准输出为 `3 /input`，其中 `/input` 是沙箱内的路径。
+用 `tools/list` 获取实际工具名与参数。把文件放入工作目录的 `input/`，调用 `import_file` 并传入文件名，得到 FileRef。文件字段传入 FileRef，可同时引用多个文件。工具返回标准输出文本或新的 FileRef，产物保存在 `output/<结果 id>/` 下。命令运行在禁网沙箱中，单次限时 30 秒，单文件上限 32 MiB。
 
-## 支持范围与扩展
+模型可以声明字符串、整数、数值、布尔开关、枚举和文件参数。详见[工具生成提示](src/main/resources/generate.txt)。同步通过只表示契约合法，模型生成的工具数量和实际效果取决于帮助内容、模型及本机程序构建。请先用测试文件试用。
 
-客户端面向 Linux 原生程序，默认尝试 `--help`、`-h` 和 `help`，解析常见英文命令列表。依赖解释器、特殊运行目录或额外资源的 CLI 可能无法在最小沙箱中运行。每次执行限时 30 秒，单个文件上限 32 MiB，无法隔离时停止。
+## 集成测试
 
-新程序可先尝试通用采集。只有命中平台规则的能力才会暴露给 Agent。当前内置 FFmpeg 截图和 GNU wc 行数统计。[内置规则](src/main/resources/rules.json)按程序名组织。每条规则包括帮助匹配条件、采集配置、工具定义及执行绑定。已初始化的程序从 PostgreSQL 的 `cli_rule.definition` 读取 JSONB 配置，重启不会覆盖已有记录。绑定支持一个文件输入、数值和枚举参数，输出支持文本或单个文件。截图规则内嵌了 6 秒的三色视频样例。
+使用独立的空白测试库，设置上述数据库环境变量，先打包 Java 平台。请确保已安装 GNU Coreutils 和 FFmpeg。
 
-## 自动化测试
-
-先用 JDK 21 执行 `mvn package`，并在测试终端设置上述三个数据库环境变量，指向独立测试数据库。测试会在随机本地端口启动打包后的 Java 服务，复用同一个测试库。
 ```sh
+.venv/bin/python -m pip install -r client/tests/requirements.txt
 PYTHONPATH=client .venv/bin/python -m unittest discover -s client/tests -v
 ```
 
-测试覆盖固定帮助样例、临时 HTTP 平台、真实沙箱与离线 MCP。全量帮助采集按快速开始中的两条同步命令验证。
+测试使用真实 Java 平台、PostgreSQL、Bubblewrap 和 MCP 客户端。模型接口由本地 HTTP 测试替身提供，测试不消耗外部模型额度。

@@ -1,0 +1,2 @@
+platform = "http://127.0.0.1:8787"
+programs = ["wc", "/usr/bin/ffmpeg", "kubectl"]

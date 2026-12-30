@@ -1,6 +1,7 @@
-"""Help discovery using standard conventions or a bounded platform profile."""
+"""Help discovery using standard conventions or a user profile."""
 import hashlib
 import re
+import sys
 from collections import deque
 
 from isolation import run
@@ -22,13 +23,20 @@ def version(program):
 
 def commands(text):
     active = False
+    indent = None
     for line in text.splitlines():
         if not line.strip():
             continue
         if not line[0].isspace():
-            active = line.strip().lower().rstrip(":") in {
-                "commands", "available commands", "subcommands", "available subcommands"}
+            active = re.fullmatch(r"(?:[\w -]+ )?(?:sub)?commands(?: \([^)]*\))?:?",
+                                  line.strip(), re.IGNORECASE)
+            indent = None
         elif active:
+            width = len(line) - len(line.lstrip())
+            if indent is None:
+                indent = width
+            if width != indent:
+                continue
             name = line.split()[0].rstrip(",")
             if NAME.fullmatch(name) and name != "help":
                 yield name
@@ -70,13 +78,22 @@ def profile_queries(profile, query):
         query((topic,) if topic else (), [*prefix, help_flag] + ([topic] if topic else []))
     for category, entry in profile["lists"].items():
         flag, column = entry["flag"], entry["column"]
-        if not NAME.fullmatch(category) or not FLAG.fullmatch(flag) or column not in (0, 1):
+        if not NAME.fullmatch(category) or not FLAG.fullmatch(flag) or column not in (0, 1, "auto"):
             raise ValueError("非法枚举配置")
-        lines = query((category,), [*prefix, flag]).splitlines()[1:]
+        lines = query((category,), [*prefix, flag]).splitlines()
+        if column == "auto":
+            # Listings with a flag column have a legend; simple lists have a heading.
+            start = next((i for i, line in enumerate(lines) if line.rstrip().endswith(":")), None)
+            if start is None:
+                raise ValueError(f"无法识别列表标题：{category}")
+            lines = lines[start + 1:]
+            column = int(any(" = " in line for line in lines[:12]))
+        else:
+            lines = lines[1:]
         names = {}
         for line in lines:
             fields = line.split()
-            if len(fields) <= column or fields[column] == "=" or line.endswith(":"):
+            if len(fields) <= column or fields[column] == "=" or (column == 0 and line.endswith(":")):
                 continue
             for name in fields[column].split(","):
                 if not NAME.fullmatch(name):
@@ -89,8 +106,8 @@ def profile_queries(profile, query):
             query((category, name), [*prefix, help_flag, *topic])
 
 
-def discover(program, profile):
-    release = version(program)
+def discover(program, profile, release=None):
+    release = release or version(program)
     pages = {}
 
     def query(path, args):
@@ -103,10 +120,31 @@ def discover(program, profile):
             except ValueError as exc:
                 raise ValueError(f"{args}: {exc}") from exc
             pages[key] = dict(path=list(path), args=args, text=text)
+            if len(pages) % 100 == 0:
+                print(f"{program.name} 已采集 {len(pages)} 页帮助", file=sys.stderr)
         return pages[key]["text"]
 
     if profile:
         profile_queries(profile, query)
     else:
         standard(query)
+        root = next(iter(pages.values()))["text"]
+        extended = extra_topics(root)
+        if extended:
+            profile_queries(extended, query)
     return dict(program=program.name, version=release, help=list(pages.values()))
+
+
+def extra_topics(text):
+    """Follow documented help topics and named lists, never example commands."""
+    topic = re.search(r"(?m)^\s*(-h|--help)\s+\w+=\w+\s+.*?([a-z]+(?:/[a-z]+)+)\s*$", text)
+    if not topic:
+        return None
+    flag, categories = topic.groups()
+    topics = re.findall(r"(?m)^\s*" + flag + r"\s+([a-z]+)\s+--\s+", text)
+    lists = {}
+    for category in categories.split("/"):
+        match = re.search(r"(?m)^\s*(--?" + category + r"s)\s+(?:show|list)\b", text)
+        if match:
+            lists[category] = {"flag": match[1], "column": "auto"}
+    return dict(prefix=[], help=flag, separator="=", topics=topics, lists=lists)

@@ -1,83 +1,115 @@
 """Validate platform data against the local execution policy."""
-import json
 import math
 import re
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, SchemaError
 
 from provider import FLAG, NAME
+
+IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+MIME = re.compile(r"[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+")
+SAFE_TEXT = r"^[^\s@/\\-][^/\\\x00-\x1f\x7f]*$"
+
+
+def closed(spec):
+    fields = spec["properties"]
+    if (set(spec) != {"type", "properties", "required", "additionalProperties"}
+            or spec["type"] != "object" or spec["additionalProperties"] is not False
+            or sorted(spec["required"]) != sorted(fields)):
+        raise ValueError("参数必须全部声明且必填")
+    return fields
+
+
+def validate_file(field):
+    props = closed(field)
+    location = closed(props["location"])
+    content = props["contentType"]
+    if (location != {"type": {"const": "node"}, "peerId": {"const": "local"}}
+            or set(props) != {"id", "name", "size", "contentType", "location"}
+            or props["id"] != {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+            or props["name"] != {"type": "string"}
+            or props["size"] != {"type": "integer", "minimum": 0}
+            or content["type"] != "string" or set(content) - {"type", "const", "pattern"}
+            or "const" in content and not MIME.fullmatch(content["const"])
+            or "pattern" in content and not re.fullmatch(r"\^(?:[a-zA-Z0-9-]|\[[.+]\])+/", content["pattern"])):
+        raise ValueError("文件引用无效")
 
 
 def validate_tool(tool, binding, options):
     if (set(tool) != {"name", "description", "inputSchema"}
-            or not NAME.fullmatch(tool["name"]) or tool["name"] == "import_file"
+            or not IDENT.fullmatch(tool["name"]) or tool["name"] == "import_file"
             or not isinstance(tool["description"], str) or not tool["description"].strip()):
         raise ValueError("工具名称或描述无效")
-    if set(binding) != {"file", "args", "output", "sample", "tests"} or not binding["tests"]:
-        raise ValueError("绑定或验收样例缺失")
-    spec = tool["inputSchema"]
-    if '"$' in json.dumps(spec):
-        raise ValueError("只允许内联 Schema")
-    Draft202012Validator.check_schema(spec)
-    fields = spec.get("properties", {})
-    if (set(spec) != {"type", "properties", "required", "additionalProperties"}
-            or spec["type"] != "object" or spec["additionalProperties"] is not False
-            or set(spec["required"]) != set(fields)):
-        raise ValueError("参数必须全部声明且必填")
-    file_key = binding["file"]
-    if file_key is not None and file_key not in fields:
-        raise ValueError("文件参数不存在")
+    fields = closed(tool["inputSchema"])
+    files, flags = binding["files"], binding["flags"]
+    if (set(binding) != {"files", "flags", "args", "output"}
+            or sorted(files) != sorted(k for k, v in fields.items() if v["type"] == "object")
+            or set(flags) != {k for k, v in fields.items() if v["type"] == "boolean"}
+            or not set(flags.values()) <= options):
+        raise ValueError("绑定与输入字段不匹配")
     for key, field in fields.items():
-        if not NAME.fullmatch(key) or key == "output":
+        if not IDENT.fullmatch(key) or key == "output":
             raise ValueError("参数名无效")
-        if key == file_key:
-            props = field["properties"]
-            if (set(field) != {"type", "properties", "required", "additionalProperties"}
-                    or set(field["required"]) != set(props) or field["additionalProperties"] is not False
-                    or set(props) != {"id", "name", "size", "contentType", "location"}):
-                raise ValueError("文件引用必须是封闭的本地对象")
-            if field["type"] != "object" or not props["contentType"].get("enum"):
-                raise ValueError("需要带类型约束的文件引用")
-        elif field["type"] in ("integer", "number"):
-            if set(field) - {"type", "minimum", "maximum"}:
-                raise ValueError("不支持的数值约束")
-        elif (set(field) != {"type", "enum"} or field["type"] != "string" or not field.get("enum")
-              or not all(NAME.fullmatch(x) for x in field["enum"])):
-            raise ValueError("仅支持数值或枚举")
+        kind = field["type"]
+        extra = set(field) - {"type", "description"}
+        if key in files:
+            validate_file(field)
+        elif kind in ("integer", "number"):
+            if extra - {"minimum", "maximum"} or field.get("minimum", -math.inf) > field.get("maximum", math.inf):
+                raise ValueError("数值约束无效")
+        elif kind == "string" and extra == {"enum"}:
+            if not field["enum"] or not all(NAME.fullmatch(x) for x in field["enum"]):
+                raise ValueError("枚举无效")
+        elif kind == "string":
+            if (extra != {"minLength", "maxLength", "pattern"} or field["pattern"] != SAFE_TEXT
+                    or field["minLength"] != 1 or field["maxLength"] != 512):
+                raise ValueError("文本约束无效")
+        elif kind != "boolean" or extra:
+            raise ValueError("不支持的字段")
+    Draft202012Validator.check_schema(tool["inputSchema"])
     output = binding["output"]
-    if output is not None and (set(output) != {"name", "mime"}
+    if output is not None and (set(output) != {"name", "mime"} or not MIME.fullmatch(output["mime"])
                                or not NAME.fullmatch(output["name"]) or output["name"] == "ref.json"):
-        raise ValueError("输出文件名无效")
+        raise ValueError("输出文件无效")
     args = binding["args"]
     expected = ["$" + key for key in fields] + (["$output"] if output else [])
     if not isinstance(args, list) or sorted(x for x in args if x.startswith("$")) != sorted(expected):
         raise ValueError("参数引用不匹配")
     for arg in args:
-        if arg.startswith("$"):
-            continue
-        if FLAG.fullmatch(arg) and arg in options:
-            continue
-        if not re.fullmatch(r"[a-zA-Z0-9_]+(?:,[a-zA-Z0-9_]+)*", arg):
-            raise ValueError(f"无依据的选项或不安全的常量：{arg}")
+        if arg not in expected and arg not in options and not all(NAME.fullmatch(x) for x in arg.split(",")):
+            raise ValueError("无依据的选项或不安全的常量")
 
 
-def check(candidate, report):
-    if (set(candidate) != {"program", "version", "tools", "bindings"}
-            or any(candidate[k] != report[k] for k in ("program", "version"))):
+def check(candidate, report, occupied=()):
+    if (candidate.get("format") != 2 or any(candidate[k] != report[k] for k in ("program", "version"))
+            or not isinstance(candidate["tools"], list)):
         raise ValueError("平台响应与程序不匹配")
-    tools, bindings = candidate["tools"], candidate["bindings"]
-    if (not isinstance(tools, list) or not isinstance(bindings, dict)
-            or len(tools) != len(bindings) or {t["name"] for t in tools} != set(bindings)):
-        raise ValueError("工具与绑定不一一对应")
-    options = {flag for page in report["help"] for flag in
-               re.findall(r"(?<!\w)--?[a-zA-Z][\w-]*", page["text"])}
-    for tool in tools:
-        validate_tool(tool, bindings[tool["name"]], options)
+    options = {x for x in candidate["options"] if FLAG.fullmatch(x)}
+    if "help" in report:
+        options &= {flag for page in report["help"] for flag in
+                    re.findall(r"(?<!\w)--?[a-zA-Z][\w-]*", page["text"])}
+    tools, bindings = [], {}
+    rejected = list(candidate["rejected"])
+    for tool in candidate["tools"]:
+        try:
+            name = tool["name"]
+            if name in bindings or name in occupied:
+                raise ValueError("工具重名")
+            binding = candidate["bindings"][name]
+            validate_tool(tool, binding, options)
+        except (ValueError, TypeError, KeyError, AttributeError, SchemaError) as error:
+            rejected.append(f"{tool.get('name', '?') if isinstance(tool, dict) else '?'}: {str(error)[:100]}")
+            continue
+        tools.append(tool)
+        bindings[name] = binding
+    if not tools:
+        raise ValueError("没有可发布工具 " + "; ".join(rejected[:3]))
+    return dict(candidate, tools=tools, bindings=bindings, rejected=rejected, options=sorted(options))
 
 
 def scalar(value):
     if type(value) in (int, float) and math.isfinite(value):
         return str(value)
-    if isinstance(value, str) and NAME.fullmatch(value):
+    if isinstance(value, str) and re.fullmatch(SAFE_TEXT, value) and not re.search(r"[\x00-\x1f\x7f]", value):
         return value
     raise ValueError("输入参数无效")

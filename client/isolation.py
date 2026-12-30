@@ -1,9 +1,9 @@
-"""One execution boundary for discovery, verification and tool calls."""
+"""One execution boundary for discovery and tool calls."""
 import subprocess
 import tempfile
 
 
-def run(program, args, output=None, source=None):
+def run(program, args, output=None, sources=()):
     command = [
         "prlimit", "--fsize=33554432:33554432", "--",
         "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
@@ -16,8 +16,8 @@ def run(program, args, output=None, source=None):
     ]
     if output:
         command += ["--bind", str(output), "/out"]
-    if source:
-        command += ["--ro-bind", str(source), "/input"]
+    for i, source in enumerate(sources):
+        command += ["--ro-bind", str(source), "/input" + (str(i) if i else "")]
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         result = subprocess.run(command + ["/tool", *args], timeout=30,
                                 stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
@@ -27,6 +27,6 @@ def run(program, args, output=None, source=None):
             reason = stderr.read(500).decode(errors="replace")
             raise ValueError(reason or f"执行失败，退出码 {result.returncode}")
         data = stdout.read()
-        if output is None:
+        if output is None and not data.strip():
             data += stderr.read()
         return data.decode(errors="replace")
