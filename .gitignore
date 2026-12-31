@@ -1,9 +1,0 @@
-.idea/
-.DS_Store
-
-.venv/
-__pycache__/
-.yingzhao/
-
-/target/
-/.mvn/target/
